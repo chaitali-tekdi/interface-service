@@ -66,6 +66,28 @@ const executeScripts = require('./scripts');
             next();
         });
 
+        // Forward /brac-utility/* unchanged to the BRAC utility service (BRAC_UTILITY_SERVICE_BASE_URL)
+        app.use('/brac-utility', (req, res) => {
+            const target = new URL(process.env.BRAC_UTILITY_SERVICE_BASE_URL);
+            const proxyReq = require(target.protocol === 'https:' ? 'https' : 'http').request(
+                {
+                    hostname: target.hostname,
+                    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+                    path: req.originalUrl,
+                    method: req.method,
+                    headers: { ...req.headers, host: target.host },
+                },
+                (proxyRes) => {
+                    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+                    proxyRes.pipe(res);
+                }
+            );
+            proxyReq.on('error', (err) => {
+                if (!res.headersSent) res.status(502).json({ responseCode: 'SERVER_ERROR', message: err.message, result: [] });
+            });
+            req.pipe(proxyReq);
+        });
+
         // Set Access-Control-Allow-Origin header
         app.use((req, res, next) => {
             res.setHeader('Access-Control-Allow-Origin', process.env.ALLOWED_HOST);
