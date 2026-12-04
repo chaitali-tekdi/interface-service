@@ -38,53 +38,38 @@ const executeScripts = require('./scripts');
 
         // Middleware and CORS setup
         app.use(cors());
-        app.use((req, res, next) => {
-            const [pathPart, queryPart] = req.originalUrl.split('?');
-            let normalizedPath = pathPart.trim();
-
-            // Collapse repeated slashes in the path.
-            normalizedPath = normalizedPath.replace(/\/{2,}/g, '/');
-
-            // Remove trailing junk characters and any trailing slash+junk combos.
-            // Keep URL-safe path chars: alphanumerics, slash, underscore, hyphen, dot, tilde.
-            normalizedPath = normalizedPath.replace(/[^A-Za-z0-9/_\-.~]+$/g, '');
-            normalizedPath = normalizedPath.replace(/[^\w.\-~\/]*[\/]+[^\w.\-~\/]*$/g, (match) =>
-                match.includes('/') ? '/' : ''
-            );
-
-            // Final cleanup in case trailing cleanup introduced repeated slashes.
-            normalizedPath = normalizedPath.replace(/\/{2,}/g, '/');
-
-            if (!normalizedPath) normalizedPath = '/';
-            const normalizedUrl = queryPart ? `${normalizedPath}?${queryPart}` : normalizedPath;
-
-            if (normalizedUrl !== req.originalUrl) {
-                console.log(`[app] Normalized URL from "${req.originalUrl}" to "${normalizedUrl}"`);
-                req.url = normalizedUrl;
-                req.originalUrl = normalizedUrl;
-            }
-            next();
-        });
-
         // Forward /brac-utility/* unchanged to the BRAC utility service (BRAC_UTILITY_SERVICE_BASE_URL)
+        const bracUtilityTarget = process.env.BRAC_UTILITY_SERVICE_BASE_URL
+            ? new URL(process.env.BRAC_UTILITY_SERVICE_BASE_URL)
+            : null;
+        const bracUtilityTimeoutMs = Number(process.env.BRAC_UTILITY_SERVICE_TIMEOUT_MS) || 30000; // utility waits up to 20s for the consumer
         app.use('/brac-utility', (req, res) => {
-            const target = new URL(process.env.BRAC_UTILITY_SERVICE_BASE_URL);
-            const proxyReq = require(target.protocol === 'https:' ? 'https' : 'http').request(
+            const fail = (status, message) =>
+                !res.headersSent && res.status(status).json({ responseCode: 'SERVER_ERROR', message, result: [] });
+            if (!bracUtilityTarget) return fail(503, 'BRAC_UTILITY_SERVICE_BASE_URL is not configured');
+            const proxyReq = require(bracUtilityTarget.protocol === 'https:' ? 'https' : 'http').request(
                 {
-                    hostname: target.hostname,
-                    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+                    hostname: bracUtilityTarget.hostname,
+                    port: bracUtilityTarget.port || (bracUtilityTarget.protocol === 'https:' ? 443 : 80),
                     path: req.originalUrl,
                     method: req.method,
-                    headers: { ...req.headers, host: target.host },
+                    headers: { ...req.headers, host: bracUtilityTarget.host },
+                    timeout: bracUtilityTimeoutMs,
                 },
                 (proxyRes) => {
-                    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+                    // CORS headers are set by this service (cors() above): do not duplicate the upstream ones
+                    const headers = Object.fromEntries(
+                        Object.entries(proxyRes.headers).filter(([name]) => !name.startsWith('access-control-'))
+                    );
+                    res.writeHead(proxyRes.statusCode, headers);
                     proxyRes.pipe(res);
                 }
             );
-            proxyReq.on('error', (err) => {
-                if (!res.headersSent) res.status(502).json({ responseCode: 'SERVER_ERROR', message: err.message, result: [] });
+            proxyReq.on('timeout', () => {
+                fail(504, 'BRAC utility service timed out');
+                proxyReq.destroy();
             });
+            proxyReq.on('error', (err) => fail(502, err.message));
             req.pipe(proxyReq);
         });
 

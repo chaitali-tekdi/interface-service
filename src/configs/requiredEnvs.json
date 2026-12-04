@@ -4,6 +4,10 @@
 			"message": "Required user service base URL",
 			"optional": false
 		},
+		"BRAC_UTILITY_SERVICE_BASE_URL": {
+			"message": "BRAC utility service base URL (participant reassignment, proxied under /brac-utility)",
+			"optional": true
+		},
 		"MENTORING_SERVICE_BASE_URL": {
 			"message": "Required mentoring service base URL",
 			"optional": true
